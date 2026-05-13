@@ -5,21 +5,24 @@ use work.response_pkg.all;
 
 entity response_generator is
     port (
-        clk        : in  std_logic;
-        trigger    : in  std_logic;
-        results_in : in  array_of_results;
-        count_in   : in  integer range 0 to 16;
-        tx_busy    : in  std_logic;
-        tx_data    : out std_logic_vector(7 downto 0);
-        tx_send    : out std_logic;
-        busy       : out std_logic
+        clk           : in  std_logic;
+        trigger       : in  std_logic;
+        results_in    : in  array_of_results;
+        count_in      : in  integer range 0 to 16;
+        global_err_in : in  integer range 0 to 7;
+        tx_busy       : in  std_logic;
+        tx_data       : out std_logic_vector(7 downto 0);
+        tx_send       : out std_logic;
+        busy          : out std_logic
     );
 end entity;
 
 architecture rtl of response_generator is
-    type state_t is (IDLE, LOAD_ENTRY, SEND_PIN, SEND_SEP, SEND_CR, SEND_LF,
+    type state_t is (IDLE, GLOBAL_SEND,
+                     LOAD_ENTRY, SEND_PIN, SEND_SEP, SEND_CR, SEND_LF,
                      WAIT_TX_START, WAIT_TX_END);
-    type retstate_t is (RET_NEXT_CHAR, RET_NEXT_ENTRY, RET_SEND_LF, RET_IDLE);
+    type retstate_t is (RET_NEXT_CHAR, RET_NEXT_ENTRY, RET_SEND_LF,
+                        RET_GLOBAL_NEXT, RET_IDLE);
 
     signal state     : state_t := IDLE;
     signal ret_state : retstate_t := RET_IDLE;
@@ -28,7 +31,6 @@ architecture rtl of response_generator is
     signal char_idx  : integer range 0 to 15 := 0;
     signal entry_len : integer range 0 to 15 := 0;
 
-    -- Snapshot de l'entree courante (recharge a chaque LOAD_ENTRY)
     signal cur_d_a : std_logic_vector(7 downto 0) := x"30";
     signal cur_d_b : std_logic_vector(7 downto 0) := x"30";
     signal cur_d_c : std_logic_vector(7 downto 0) := x"30";
@@ -37,6 +39,7 @@ architecture rtl of response_generator is
     signal cur_err : integer range 0 to 7 := 0;
 
     signal cnt_total : integer range 0 to 16 := 0;
+    signal gerr_snap : integer range 0 to 7 := 0;
 
     function digit_to_ascii(d : integer) return std_logic_vector is
     begin
@@ -54,11 +57,37 @@ begin
 
             case state is
                 when IDLE =>
-                    if trigger = '1' and count_in > 0 then
-                        entry_idx <= 0;
-                        cnt_total <= count_in;
-                        state     <= LOAD_ENTRY;
+                    if trigger = '1' then
+                        if global_err_in /= 0 then
+                            -- Mode erreur globale : "NOK-E\r\n"
+                            gerr_snap <= global_err_in;
+                            char_idx  <= 0;
+                            state     <= GLOBAL_SEND;
+                        elsif count_in > 0 then
+                            entry_idx <= 0;
+                            cnt_total <= count_in;
+                            state     <= LOAD_ENTRY;
+                        end if;
                     end if;
+
+                when GLOBAL_SEND =>
+                    case char_idx is
+                        when 0      => cur_byte := x"4E";  -- 'N'
+                        when 1      => cur_byte := x"4F";  -- 'O'
+                        when 2      => cur_byte := x"4B";  -- 'K'
+                        when 3      => cur_byte := x"2D";  -- '-'
+                        when 4      => cur_byte := digit_to_ascii(gerr_snap);
+                        when 5      => cur_byte := x"0D";  -- CR
+                        when others => cur_byte := x"0A";  -- LF
+                    end case;
+                    tx_data <= cur_byte;
+                    tx_send <= '1';
+                    if char_idx = 6 then
+                        ret_state <= RET_IDLE;
+                    else
+                        ret_state <= RET_GLOBAL_NEXT;
+                    end if;
+                    state <= WAIT_TX_START;
 
                 when LOAD_ENTRY =>
                     cur_d_a <= results_in(entry_idx).d_a;
@@ -69,15 +98,15 @@ begin
                     cur_err <= results_in(entry_idx).err;
                     if results_in(entry_idx).ok = '1' then
                         if results_in(entry_idx).digits = 2 then
-                            entry_len <= 5;   -- "DD:OK"
+                            entry_len <= 5;
                         else
-                            entry_len <= 6;   -- "DDD:OK"
+                            entry_len <= 6;
                         end if;
                     else
                         if results_in(entry_idx).digits = 2 then
-                            entry_len <= 8;   -- "DD:NOK-E"
+                            entry_len <= 8;
                         else
-                            entry_len <= 9;   -- "DDD:NOK-E"
+                            entry_len <= 9;
                         end if;
                     end if;
                     char_idx <= 0;
@@ -88,25 +117,25 @@ begin
                         case char_idx is
                             when 0 => cur_byte := cur_d_a;
                             when 1 => cur_byte := cur_d_b;
-                            when 2 => cur_byte := x"3A";   -- ':'
+                            when 2 => cur_byte := x"3A";
                             when others =>
                                 body_idx := char_idx - 3;
                                 if cur_ok = '1' then
                                     case body_idx is
-                                        when 0      => cur_byte := x"4F";  -- 'O'
-                                        when others => cur_byte := x"4B";  -- 'K'
+                                        when 0      => cur_byte := x"4F";
+                                        when others => cur_byte := x"4B";
                                     end case;
                                 else
                                     case body_idx is
-                                        when 0      => cur_byte := x"4E";  -- 'N'
-                                        when 1      => cur_byte := x"4F";  -- 'O'
-                                        when 2      => cur_byte := x"4B";  -- 'K'
-                                        when 3      => cur_byte := x"2D";  -- '-'
+                                        when 0      => cur_byte := x"4E";
+                                        when 1      => cur_byte := x"4F";
+                                        when 2      => cur_byte := x"4B";
+                                        when 3      => cur_byte := x"2D";
                                         when others => cur_byte := digit_to_ascii(cur_err);
                                     end case;
                                 end if;
                         end case;
-                    else  -- cur_dig = 3
+                    else
                         case char_idx is
                             when 0 => cur_byte := cur_d_a;
                             when 1 => cur_byte := cur_d_b;
@@ -136,7 +165,7 @@ begin
                     state     <= WAIT_TX_START;
 
                 when SEND_SEP =>
-                    tx_data   <= x"2C";   -- ','
+                    tx_data   <= x"2C";
                     tx_send   <= '1';
                     ret_state <= RET_NEXT_ENTRY;
                     state     <= WAIT_TX_START;
@@ -163,11 +192,10 @@ begin
                         case ret_state is
                             when RET_NEXT_CHAR =>
                                 if char_idx + 1 = entry_len then
-                                    -- fin de cette entree
                                     if entry_idx + 1 = cnt_total then
-                                        state <= SEND_CR;   -- derniere : \r\n
+                                        state <= SEND_CR;
                                     else
-                                        state <= SEND_SEP;  -- pas derniere : ','
+                                        state <= SEND_SEP;
                                     end if;
                                 else
                                     char_idx <= char_idx + 1;
@@ -178,6 +206,9 @@ begin
                                 state     <= LOAD_ENTRY;
                             when RET_SEND_LF =>
                                 state <= SEND_LF;
+                            when RET_GLOBAL_NEXT =>
+                                char_idx <= char_idx + 1;
+                                state    <= GLOBAL_SEND;
                             when RET_IDLE =>
                                 state <= IDLE;
                         end case;

@@ -39,6 +39,8 @@ architecture rtl of top is
     signal tx_send : std_logic := '0';
     signal tx_data : std_logic_vector(7 downto 0);
     signal tx_busy : std_logic;
+	
+	signal resp_global_err : integer range 0 to 7;
 
     attribute syn_keep       : boolean;
     attribute syn_noprune    : boolean;
@@ -73,7 +75,9 @@ begin
             resp_trig    => resp_trig,
             resp_count   => resp_count,
             resp_results => resp_results,
-            resp_busy    => resp_busy
+            resp_busy    => resp_busy,
+			resp_global_err => resp_global_err
+			
         );
 
     gpio_inst : entity work.gpio_controller
@@ -88,7 +92,8 @@ begin
             tx_busy    => tx_busy,
             tx_data    => tx_data,
             tx_send    => tx_send,
-            busy       => resp_busy
+            busy       => resp_busy,
+			global_err_in => resp_global_err
         );
 
     uart_tx_inst : entity work.uart_tx
