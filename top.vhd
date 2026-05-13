@@ -1,0 +1,91 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+entity top is
+    port (
+        UART_RX : in  std_logic;
+        UART_TX : out std_logic;
+        pins    : out std_logic_vector(102 downto 0)
+    );
+end entity top;
+
+architecture rtl of top is
+    component OSCH
+        generic (NOM_FREQ : string := "26.60");
+        port (STDBY : in std_logic; OSC : out std_logic; SEDSTDBY : out std_logic);
+    end component;
+
+    signal clk : std_logic;
+
+    signal rx_data    : std_logic_vector(7 downto 0);
+    signal rx_valid   : std_logic;
+
+    signal pin_num    : integer range 0 to 102;
+    signal pin_val    : std_logic;
+    signal cmd_valid  : std_logic;
+
+    signal resp_trig    : std_logic;
+    signal resp_pin     : integer range 0 to 999;
+    signal resp_digits  : integer range 2 to 3;
+    signal resp_ok      : std_logic;
+    signal resp_err     : integer range 0 to 7;
+
+    signal tx_send    : std_logic := '0';
+    signal tx_data    : std_logic_vector(7 downto 0);
+    signal tx_busy    : std_logic;
+
+    attribute syn_keep        : boolean;
+    attribute syn_noprune     : boolean;
+    attribute syn_preserve    : boolean;
+    attribute syn_force_pads  : boolean;
+    attribute syn_keep        of UART_TX : signal is true;
+    attribute syn_noprune     of UART_TX : signal is true;
+    attribute syn_preserve    of UART_TX : signal is true;
+    attribute syn_force_pads  of UART_TX : signal is true;
+begin
+    osc_inst : OSCH generic map ("26.60") port map ('0', clk, open);
+
+    uart_rx_inst : entity work.uart_rx
+        port map (clk, UART_RX, rx_data, rx_valid);
+
+    parser_inst : entity work.cmd_parser
+        port map (
+            clk         => clk,
+            data_in     => rx_data,
+            data_valid  => rx_valid,
+            pin_out     => pin_num,
+            val_out     => pin_val,
+            cmd_valid   => cmd_valid,
+            resp_trig   => resp_trig,
+            resp_pin    => resp_pin,
+            resp_digits => resp_digits,
+            resp_ok     => resp_ok,
+            resp_err    => resp_err
+        );
+
+    gpio_inst : entity work.gpio_controller
+        port map (clk, pin_num, pin_val, cmd_valid, pins);
+
+    resp_gen_inst : entity work.response_generator
+        port map (
+            clk       => clk,
+            trigger   => resp_trig,
+            pin_in    => resp_pin,
+            digits_in => resp_digits,
+            ok_in     => resp_ok,
+            err_in    => resp_err,
+            tx_busy   => tx_busy,
+            tx_data   => tx_data,
+            tx_send   => tx_send
+        );
+
+    uart_tx_inst : entity work.uart_tx
+        port map (
+            clk     => clk,
+            data_in => tx_data,
+            send    => tx_send,
+            tx      => UART_TX,
+            busy    => tx_busy
+        );
+end architecture rtl;
